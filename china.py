@@ -14,6 +14,7 @@ def refresh(fetch,end):
     old=json.loads(p.read_text(encoding='utf8')) if p.exists() else {'rows':[]}
     start=end-dt.timedelta(days=30)
     rows={r[0]:r for r in old['rows']}
+    before=set(rows); hits=0
     for term in terms:
         for page in range(1,11):
             obj=fetch(term,start,end,page)
@@ -28,10 +29,12 @@ def refresh(fetch,end):
                 date,key=m.groups()
                 if not start<=dt.date.fromisoformat(date)<=end:continue
                 title=html.unescape(re.sub('<[^>]*>','',a['announcementTitle'])).strip()
+                hits+=1
                 rows[key]=[key,date,c,title,a['adjunctUrl']]
             if page*30>=count:break
         else:raise ValueError('Search exceeds page cap')
     out=sorted(rows.values(),key=lambda r:(r[1],r[0]),reverse=True)[:300]
+    print("range",start,end,"companies",len(companies),"previous",len(before),"new",len(set(rows)-before),"duplicates",hits-len(set(rows)-before),"removed by cap",len(rows)-len(out))
     print(len(out),'watchlist entries')
     if not out:raise ValueError('No data')
     if old['rows']!=out or old.get('checked')!=str(end):
