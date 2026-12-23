@@ -11,7 +11,42 @@ def fetch(key,addr):
     if key.startswith('us_') and '@' not in email:raise ValueError('SEC_EMAIL missing')
     with req.urlopen(req.Request(addr,headers={'User-Agent':'VIV Research '+(email if key.startswith('us_') else 'news reader')}),timeout=16) as r:
         return r.read(9000000)
+newurls={'ardweb': 'https://www.ardmoreshipping.com/news?format=rss', 'asahi': 'https://www.asahi-tanker.com/en/feed/', 'gaslog': 'https://www.gaslogltd.com/feed/', 'knutsen': 'https://knutsenoas.com/feed/', 'navig8': 'https://www.navig8group.com/feed/', 'tankers': 'https://www.tankersinternational.com/feed/', 'molIR': 'https://www.mol.co.jp/en/pr/2026.html', 'stenaIR': 'https://www.stenabulk.com/press-news/news-blog', 'oetIR': 'https://www.okeanisecotankers.com/press-releases/', 'thome': 'https://osmthome.com/feed/', 'anglo': 'https://www.angloeastern.com/feed/', 'intercargo': 'https://www.intercargo.org/feed/', 'maritime': 'https://maritime-executive.com/articles.rss', 'sea': 'https://www.seanews.com.tr/rss/', 'marinelink': 'https://www.marinelink.com/news/rss', 'news': 'https://www.maritimeprofessional.com/news/rss', 'marine': 'https://www.maritimegateway.com/feed/', 'hellenic': 'https://www.hellenicshippingnews.com/feed/', 'insight': 'https://www.marineinsight.com/feed/', 'seatrade': 'https://www.seatrade-maritime.com/rss.xml', 'lng': 'https://lngprime.com/feed/', 'oilprice': 'https://oilprice.com/rss/main', 'kpl': 'https://www.kpler.com/blog/rss.xml', 'canal': 'https://pancanal.com/en/feed/', 'gdacs': 'https://www.gdacs.org/xml/rss.xml', 'naval': 'https://www.navalnews.com/feed/', 'cna': 'https://www.channelnewsasia.com/api/v1/rss-outbound-feed?_format=xml&category=6936'}
+groups=dict(IR=dict(ardweb='Ardmore Shipping',asahi='Asahi Tanker',gaslog='GasLog',knutsen='Knutsen',navig8='Navig8',tankers='Tankers International',molIR='MOL',stenaIR='Stena Bulk',oetIR='ECO'),Industry=dict(thome='OSM Thome',anglo='Anglo-Eastern',intercargo='INTERCARGO'),Media=dict(maritime='The Maritime Executive',sea='SeaNews',marinelink='MarineLink',news='Maritime Logistics Professional',marine='Maritime Gateway',hellenic='Hellenic Shipping News',insight='Marine Insight',seatrade='Seatrade Maritime',lng='LNG Prime',oilprice='Oilprice',kpl='Kpler'),Risk=dict(canal='Panama Canal',gdacs='GDACS',naval='Naval News',cna='CNA'))
+types={k:g for g,v in groups.items() for k in v}
+brands.update({k:n for v in groups.values() for k,n in v.items()})
+urls.update(newurls)
+def custom(k,b):
+    def row(d,t,u):
+        return [d,types[k],brands[k],clean(t),url.urljoin(urls[k],u.strip()).replace('http://','https://',1),'']
+    if k=='molIR':
+        for u,d,t in re.findall(r'<a href="([^"]+)"><time datetime="([\d-]+)"[^>]*>.*?</time><span>(.*?)</span>',b.decode(),re.S):
+            yield row(d,t,u)
+    elif k=='stenaIR':
+        for d,t,u in re.findall(r'([A-Za-z]+ \d+, 20\d\d)\s*</div>\s*</div>\s*<h3[^>]*>(.*?)</h3>.*?class="quart-card-date__button[^"]*" href="([^"]+)"',b.decode(),re.S):
+            yield row(dt.datetime.strptime(d,'%B %d, %Y').date().isoformat(),t,u)
+    elif k=='oetIR':
+        for a in json.loads(html.unescape(re.search(':init-data="([^"]+)',b.decode())[1]))['data']:
+            yield row(a['date'],a['title'],a['href'])
+    elif k=='maritime':
+        for a in ET.fromstring(b.strip()).findall('{*}entry'):
+            yield row((a.findtext('{*}published') or a.findtext('{*}updated'))[:10],a.findtext('{*}title'),a.findtext('{*}id'))
+    else:
+        for a in ET.fromstring(b.strip()).findall('.//item'):
+            try:
+                d=a.findtext('pubDate')
+                if k=='asahi':d=dt.datetime.strptime(d,'%a, %b %d, %Y %I:%M:%S %p %z')
+                else:d=email.utils.parsedate_to_datetime(d)
+                t=a.findtext('title');u=a.findtext('link')
+                if not t or not u:continue
+                if k=="navig8" and "/news/" not in u:continue
+                if k in ('cna','naval') and not re.search(r'tanker|piracy|strait|hormuz|sanction|oil |red sea|merchant ship|suez|shipping|crude|refinery|malacca',t,re.I):continue
+                if k=='gdacs' and not re.search('cyclone|typhoon|hurricane|tsunami',t,re.I):continue
+                yield row(d.date().isoformat(),t,u)
+            except (TypeError,ValueError):continue
+
 def sources(key,raw):
+    if key in types:yield from custom(key,raw);return
     addr=urls[key]
     if key.startswith('osl_'):
         for tr in re.findall(r'<tr\b[^>]*>(.*?)</tr>',raw.decode(),re.S):
@@ -41,14 +76,15 @@ def collect(get=fetch):
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     for k,r in urls.items():
         try:
-            if k=='nyk':r=r.replace('/2026/','/'+str(today.year)+'/')
+            if k in ('nyk','molIR'):r=r.replace('/2026/','/'+str(today.year)+'/')
+            if k=='molIR':r=r.replace('2026.html',str(today.year)+'.html')
             count=0
             for row in sources(k,get(k,r)):
                 d,src,firm,t,u,n=row
-                if not u or not t or url.urlparse(u).hostname!=url.urlparse(r).hostname or not u.startswith('https://'):continue
+                if not u or not t or (url.urlparse(u).hostname or '').removeprefix('www.')!=url.urlparse(r).hostname.removeprefix('www.') or not u.startswith('https://'):continue
                 if not 0<=(today-dt.date.fromisoformat(d)).days<=365:continue
                 items[(src,n or u)]=row;count+=1
-            if not count and k!='bse':raise ValueError('No recent items')
+            if not count and k not in ('bse','gdacs','naval','cna'):raise ValueError('No recent items')
             stats[k]=count
         except Exception as e:print('::warning::',k,type(e).__name__);stats[k]=-1
     for row in old.get('rows',[]):
@@ -67,8 +103,8 @@ def collect(get=fetch):
             if not rows or c in us and rows[0][5]<us[c][0][5]:raise ValueError('Stale')
             us[c]=rows;stats[ticker]=len(rows)
         except Exception as e:print('::warning::',ticker,type(e).__name__);stats[ticker]=-1
-    rows=sorted(items.values(),key=lambda x:x[0],reverse=True)[:3000]
+    rows=sorted(items.values(),key=lambda x:x[0],reverse=True)[:6000]
     print(len(rows),'news;',len(us),'SEC issuers;',stats)
     if not rows or not any(n>0 for n in stats.values()):raise SystemExit('All sources failed')
-    p.write_text(json.dumps(dict(rows=rows,extra=us,stats=stats),ensure_ascii=False),'utf8')
+    p.write_text(json.dumps(dict(version=15,rows=rows,extra=us,stats=stats),ensure_ascii=False),'utf8')
 if __name__=='__main__':collect()
