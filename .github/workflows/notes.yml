@@ -1,6 +1,14 @@
 name: VIV AI Notes
 on:
   workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Max excerpts'
+        type: choice
+        options: ['1','5']
+        default: '1'
+  schedule:
+    - cron: '31 1,7,13,19 * * *'
 permissions:
   contents: write
 concurrency:
@@ -8,16 +16,20 @@ concurrency:
   cancel-in-progress: false
 jobs:
   refresh:
+    if: github.event_name == 'workflow_dispatch' || vars.VIV_AUTO_AI == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v6
       - name: Check AI Notes
         env:
+          VIV_MODEL: ${{ vars.VIV_MODEL }}
+          NOTE_LIMIT: ${{ inputs.limit || '1' }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_AI_TOKEN: ${{ secrets.CF_AI_TOKEN }}
         run: python3 notes.py
       - name: Publish changed snapshot
+        if: success() || failure()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
