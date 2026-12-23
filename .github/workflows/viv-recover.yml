@@ -1,0 +1,63 @@
+name: VIV History Check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare history
+        run: |
+          python3 - <<'PY'
+          import subprocess as sp,json,datetime as dt,sys
+          from pathlib import Path
+          from urllib.parse import urlparse
+          sys.path.insert(0,'.')
+          import global_news as g
+          def git(*a):return sp.check_output(['git',*a])
+          current=json.loads(Path('world.json').read_bytes())
+          assert current.get('version')==16 and current['rows'], 'Requires VIV World v16'
+          def key(r):return r[1],r[5] or r[4]
+          live={key(r):r for r in current['rows']}
+          allrows=live.copy()
+          hosts={urlparse(u).hostname.removeprefix('www.') for u in g.urls.values()}
+          today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+          log=[]
+          for sha in git('log','--format=%H','--diff-filter=AM','--','world.json').decode().splitlines():
+              added=0
+              try:rows=json.loads(git('show',sha+':world.json'))['rows']
+              except Exception:
+                  print('Unreadable',sha);continue
+              for r in rows:
+                  if not isinstance(r,list) or len(r)!=6 or not all(isinstance(x,str) for x in r):continue
+                  if key(r) in allrows:continue
+                  allrows[key(r)]=r
+                  try:
+                      u=urlparse(r[4])
+                      if u.scheme!='https' or (u.hostname or '').removeprefix('www.') not in hosts or u.username:continue
+                      if not 0<=(today-dt.date.fromisoformat(r[0])).days<=365:continue
+                      if g.signal(r):live[key(r)]=r;added+=1
+                  except ValueError:continue
+              log.append([sha,len(rows),added])
+          out=Path('viv-check');out.mkdir(exist_ok=True)
+          def save(name,obj):(out/name).write_text(json.dumps(obj,ensure_ascii=False),encoding='utf8')
+          save('history-archive.json',dict(rows=list(allrows.values())))
+          save('before.json',current)
+          save('commits.json',log)
+          n=len(current['rows'])
+          print('CURRENT',n,'HISTORY UNION',len(allrows),'ADDED',len(live)-n,'FINAL',len(live))
+          if n<len(live)<=6000:
+              rows=sorted(live.values(),key=lambda r:r[0],reverse=True)
+              save('world.json',dict(current,rows=rows,reasons=[g.signal(r) or current['reasons'][current['rows'].index(r)] for r in rows]))
+          elif len(live)>6000:print('Capacity exceeded. Archive only.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: viv-history-check
+          path: viv-check/
+          retention-days: 7
